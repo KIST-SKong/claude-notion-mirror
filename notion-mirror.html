@@ -261,6 +261,8 @@ table.grid{border-collapse:separate;border-spacing:0;font-size:14px;table-layout
 .rel-opt:hover,.rel-opt:focus-visible{background:var(--hover-2)}
 .rel-acts{display:flex;gap:6px;flex-wrap:wrap}
 .io-host:empty,.flt-host:empty{display:none}
+.form .nf-range{display:flex;gap:6px;align-items:center}
+.form label.nf-check{flex-direction:row;align-items:center;gap:8px}
 .grid th.drop-before{box-shadow:inset 3px 0 0 var(--accent)}
 .grid th[draggable="true"] > button{cursor:grab}
 .col-list{display:flex;flex-direction:column;max-height:300px;overflow-y:auto}
@@ -1551,7 +1553,7 @@ async function renderDatabase(p, id){
   const info = parseDb(p);
   const title = p.title || "데이터베이스";
   const saved = load("db:"+id) || {};
-  const st = dbState[id] ||= {mode: saved.mode || "table", sort: saved.sort || null, sortSet: !!saved.sortSet, widths: saved.widths || {}, wrap: !!saved.wrap, view: saved.view || null, filters: saved.filters || [], cols: saved.cols || {}, filterOpen: false, limit: ROW_STEP, q: "", month: null, sel: null, adding: false};
+  const st = dbState[id] ||= {mode: saved.mode || "table", sort: saved.sort || null, sortSet: !!saved.sortSet, widths: saved.widths || {}, wrap: !!saved.wrap, view: saved.view || null, filters: saved.filters || [], cols: saved.cols || {}, filterOpen: false, limit: ROW_STEP, q: "", month: null, sel: null};
   if (st.mode === "cal" && !info.dateProp) st.mode = "table";
   if (st.view && info.views.some(v => v.url === st.view)) info.view = st.view; else st.view = null;
   const defaultSort = () => {                 // calendar views come back in no useful order: newest date first until the user picks a sort
@@ -1603,7 +1605,7 @@ async function renderDatabase(p, id){
     return {complete: !hasMore, count: rows.length};
   }
   const persist = () => store("db:"+id, {mode: st.mode, sort: st.sort, sortSet: st.sortSet, widths: st.widths, wrap: st.wrap, view: st.view, filters: st.filters, cols: st.cols});
-  const ctx = {info, st, id, persist, focus: null, openAfter: false, addAgain: false, finishActive: null,
+  const ctx = {info, st, id, persist, focus: null, openAfter: false, finishActive: null,
     get rows(){ return rows; },
     panelHost, filterHost, loadAll,
     get hasMore(){ return hasMore; },
@@ -1654,16 +1656,13 @@ async function renderDatabase(p, id){
       st.mode === "table" ? h("button",{class:"btn ghost",type:"button",title:"표를 Excel·CSV 파일로 저장해요",onclick:()=>openExport(ctx)},"⬇ 내보내기") : null,
       st.mode === "table" && info.titleProp ? h("button",{class:"btn ghost",type:"button",title:"Excel·CSV 파일의 행을 이 표에 추가해요",onclick:()=>openImport(ctx)},"⬆ 가져오기") : null,
       h("button",{class:"btn ghost",type:"button",onclick:async()=>{ body.replaceChildren(h("div",{class:"skel"})); try{ await ctx.refetch(); }catch(e){ body.replaceChildren(errBox(e,()=>drawBody())); } }},"새로고침"),
-      st.mode === "cal" && info.titleProp ? h("button",{class:"btn primary",type:"button",onclick:()=>{ st.adding = !st.adding; ctx.redrawAll(); }}, st.adding?"추가 닫기":"새로 만들기") : null
+      info.titleProp ? h("button",{class:"btn primary",type:"button",onclick:()=>openRowForm(ctx, {date: st.mode === "cal" ? st.sel : null})},"새로 만들기") : null
     );
   }
   function drawBody(){
     ctx.finishActive = null;
     if (st.mode === "cal"){
-      const parts = [];
-      if (st.adding) parts.push(addForm(info, st, async()=>{ st.adding = false; await ctx.refetch(); }));
-      parts.push(...calendar(info, st, rows, drawBody));
-      body.replaceChildren(...parts);
+      body.replaceChildren(...calendar(info, st, rows, drawBody));
       return;
     }
     body.replaceChildren(renderTable(ctx));
@@ -1673,7 +1672,6 @@ async function renderDatabase(p, id){
       if (t){ t.focus(); if (ctx.openAfter) t.click(); }
     }
     ctx.openAfter = false;
-    if (ctx.addAgain){ ctx.addAgain = false; const b = body.querySelector(".add-row"); if (b) b.click(); }
   }
   try{ await fetchRows(false); if (current && current.id === id){ drawToolbar(); drawBody(); drawFilters(ctx); } }
   catch(e){ body.replaceChildren(errBox(e, ()=>renderDatabase(p, id))); }
@@ -2770,34 +2768,7 @@ async function saveCell(ctx, c, r, nv, focusAt){
   }
 }
 function newRowTr(ctx, cols){
-  const td = h("td",{colspan:String(cols.length),class:"newrow"});
-  const btn = h("button",{class:"add-row",type:"button"},"＋ 새로 만들기");
-  btn.addEventListener("click", () => {
-    const inp = h("input",{class:"cell-in",id:"new-row",autocomplete:"off",placeholder:"제목을 입력하고 Enter (Esc로 취소)","aria-label":"새 행 제목"});
-    td.replaceChildren(inp);
-    inp.focus();
-    let busy = false;
-    inp.addEventListener("keydown", async ev => {
-      if (ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key === "Escape"){ ev.preventDefault(); busy = true; ctx.redraw(); return; }
-      if (ev.key !== "Enter") return;
-      ev.preventDefault();
-      const t = inp.value.trim();
-      if (!t || busy) return;
-      busy = true; inp.disabled = true;
-      try{
-        const res = await write("notion-create-pages", {parent:{type:"data_source_id", data_source_id: ctx.info.sources[0].replace("collection://","")}, pages:[{properties:{[ctx.info.titleProp]: t}}], allow_async:false});
-        toast("‘"+t+"’ 행을 추가했어요");
-        ctx.addAgain = true;
-        /* add the row locally instead of re-querying, to spare the hourly query allowance */
-        const nid = createdId(res, ctx.info.sources[0].replace("collection://","").replace(/-/g,""));
-        if (nid){ ctx.rows.unshift({url:"https://www.notion.so/"+nid, [ctx.info.titleProp]: t}); ctx.redrawAll(); }
-        else await ctx.refetch();
-      }catch(e){ busy = false; inp.disabled = false; inp.focus(); toast(errInfo(e).msg); }
-    });
-    inp.addEventListener("blur", () => { if (!busy && !inp.value.trim()) ctx.redraw(); });
-  });
-  td.append(btn);
+  const td = h("td",{colspan:String(cols.length),class:"newrow"}, h("button",{class:"add-row",type:"button",onclick:()=>openRowForm(ctx)},"＋ 새로 만들기"));
   return h("tr", null, td);
 }
 function rowTitle(info, r){ return (info.titleProp && plainText(r[info.titleProp])) || "제목 없음"; }
@@ -2858,51 +2829,81 @@ function tzOffset(){
   const o = -new Date().getTimezoneOffset(), s = o >= 0 ? "+" : "-", a = Math.abs(o);
   return s+pad(Math.floor(a/60))+":"+pad(a%60);
 }
-function addForm(info, st, done){
-  const f = h("form",{class:"form"});
-  const titleIn = h("input",{id:"f-title",required:true,placeholder:"예: 병원 예약, 친구 약속",autocomplete:"off"});
-  const fields = [h("label",{class:"full",for:"f-title"}, "제목", titleIn)];
-  let dateIn, timeIn, selIn;
-  if (info.dateProp){
-    dateIn = h("input",{id:"f-date",type:"date",value: st.sel || ymd(new Date())});
-    timeIn = h("input",{id:"f-time",type:"time"});
-    fields.push(h("label",{for:"f-date"}, info.dateProp, dateIn), h("label",{for:"f-time"}, "시간 (선택)", timeIn));
-  }
-  if (info.selectProp){
-    selIn = h("select",{id:"f-sel"}, h("option",{value:""},"선택 안 함"), (info.selectProp.options||[]).map(o=>h("option",{value:o.name}, o.name)));
-    fields.push(h("label",{for:"f-sel"}, info.selectProp.name, selIn));
-  }
-  const textIns = info.textProps.map((k,i)=>{ const inp = h("input",{id:"f-t"+i,autocomplete:"off"}); fields.push(h("label",{for:"f-t"+i}, k, inp)); return [k, inp]; });
-  const msg = h("span",{class:"msg",role:"alert"});
-  const submit = h("button",{class:"btn primary",type:"submit"},"Notion에 추가");
-  fields.push(h("div",{class:"acts"}, msg, h("button",{class:"btn",type:"button",onclick:()=>{ st.adding=false; f.remove(); }},"취소"), submit));
-  f.append(...fields);
-  f.addEventListener("submit", async ev=>{
-    ev.preventDefault();
-    const t = titleIn.value.trim();
-    if (!t){ msg.textContent = "제목을 입력해 주세요."; titleIn.focus(); return; }
-    const props = {[info.titleProp]: t};
-    if (dateIn && dateIn.value){
-      if (timeIn.value){ props["date:"+info.dateProp+":start"] = dateIn.value+"T"+timeIn.value+":00"+tzOffset(); props["date:"+info.dateProp+":is_datetime"] = 1; }
-      else { props["date:"+info.dateProp+":start"] = dateIn.value; props["date:"+info.dateProp+":is_datetime"] = 0; }
+const ROWFORM = new Set(["title","text","number","select","status","date","checkbox","url","email","phone_number"]);
+/* new-row form with every visible column of a simple type. The main date starts as today: a row with no date would
+   fail a "last week" view filter and vanish on the next refresh. The form stays open so rows can be entered in a run. */
+function openRowForm(ctx, opts){
+  const {info} = ctx;
+  const tcol = dbCols(info).find(c => c.type === "title");
+  if (!tcol) return;
+  const ordered = [tcol, ...visibleCols(ctx).filter(c => c !== tcol && ROWFORM.has(c.type))];
+  const cv = info.views.find(v => v.url === info.view);
+  const mainDate = cv && cv.calendarBy && ordered.some(c => c.name === cv.calendarBy) ? cv.calendarBy : (ordered.find(c => c.type === "date") || {}).name;
+  const today = (opts && opts.date) || ymd(new Date());
+  const msg = h("div",{class:"msg",role:"alert"});
+  const fields = ordered.map((c, i) => {
+    const id = "nf-"+i;
+    let el, get;
+    if (c.type === "select" || c.type === "status"){
+      el = h("select",{id}, h("option",{value:""},"선택 안 함"), optionsOf(c).map(o => h("option",{value:o.name}, o.name)));
+      get = () => el.value;
+    } else if (c.type === "checkbox"){
+      el = h("input",{id,type:"checkbox"});
+      get = () => el.checked;
+    } else if (c.type === "date"){
+      const s = h("input",{id,type:"date",value: c.name === mainDate ? today : "","aria-label":c.name+" 시작"});
+      const e = h("input",{id:id+"-end",type:"date","aria-label":c.name+" 종료"});
+      el = h("span",{class:"nf-range"}, s, h("span",{class:"meta","aria-hidden":"true"},"~"), e);
+      get = () => ({start: s.value, end: e.value});
+    } else {
+      el = h("input",{id,required:c.type === "title",autocomplete:"off",type: c.type === "number" ? "number" : "text",step: c.type === "number" ? "any" : null,placeholder: c.type === "title" ? "제목" : ""});
+      get = () => el.value.trim();
     }
-    if (selIn && selIn.value) props[info.selectProp.name] = selIn.value;
-    for (const [k, inp] of textIns) if (inp.value.trim()) props[k] = inp.value.trim();
-    submit.disabled = true; submit.textContent = "추가하는 중…"; msg.textContent = "";
-    try{
-      await write("notion-create-pages", {parent:{type:"data_source_id", data_source_id: info.sources[0].replace("collection://","")}, pages:[{properties: props}], allow_async:false});
-      toast("Notion에 ‘"+t+"’을(를) 추가했어요");
-      if (dateIn && dateIn.value){ st.sel = dateIn.value; const d = new Date(dateIn.value+"T00:00:00"); st.month = new Date(d.getFullYear(), d.getMonth(), 1); }
-      await done();
-    }catch(e){
-      const info2 = errInfo(e);
-      const ambiguous = ["server_unavailable","upstream_error",undefined].includes(e && e.code);
-      msg.textContent = ambiguous ? "추가됐는지 확실하지 않아요. ‘새로고침’으로 목록을 확인한 뒤 필요하면 다시 추가해 주세요." : info2.msg;
-      submit.disabled = false; submit.textContent = "Notion에 추가";
-    }
+    return {c, el, get, label: h("label",{class: c.type === "title" ? "full" : (c.type === "checkbox" ? "nf-check" : ""), for:id}, c.type === "checkbox" ? [el, c.name] : [c.name, el])};
   });
-  setTimeout(()=>titleIn.focus(), 0);
-  return f;
+  const submit = h("button",{class:"btn primary",type:"submit"},"Notion에 추가");
+  const filterNote = cv && cv.filtered ? h("div",{class:"meta"},"‘"+cv.name+"’ 보기에는 Notion 필터가 걸려 있어요. 조건에 안 맞게 넣은 행은 새로고침 후 이 표에서 안 보일 수 있어요(Notion에는 저장돼요).") : null;
+  const form = h("form",{class:"form"}, fields.map(f => f.label), filterNote,
+    h("div",{class:"acts"}, msg, h("button",{class:"btn",type:"button",onclick:()=>ctx.panelHost.replaceChildren()},"닫기"), submit));
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const props = {};
+    let startOfMain = "";
+    for (const f of fields){
+      const c = f.c, v = f.get();
+      if (c.type === "title"){ if (!v){ msg.textContent = "제목을 입력해 주세요."; f.el.focus(); return; } props[c.name] = v; }
+      else if (c.type === "checkbox"){ if (v) props[c.name] = "__YES__"; }
+      else if (c.type === "number"){ if (v !== ""){ const n = Number(v); if (isNaN(n)){ msg.textContent = c.name+"에는 숫자만 넣을 수 있어요."; return; } props[c.name] = n; } }
+      else if (c.type === "date"){
+        if (v.end && !v.start){ msg.textContent = c.name+": 시작 날짜도 넣어 주세요."; return; }
+        if (v.end && v.end < v.start){ msg.textContent = c.name+": 종료는 시작보다 빠를 수 없어요."; return; }
+        if (v.start){
+          props["date:"+c.name+":start"] = v.start; props["date:"+c.name+":is_datetime"] = 0;
+          if (v.end) props["date:"+c.name+":end"] = v.end;
+          if (c.name === mainDate) startOfMain = v.start;
+        }
+      } else if (v) props[c.name] = v;
+    }
+    submit.disabled = true; submit.textContent = "추가하는 중…"; msg.textContent = "";
+    const src = info.sources[0].replace("collection://","");
+    try{
+      const res = await write("notion-create-pages", {parent:{type:"data_source_id", data_source_id: src}, pages:[{properties: props}], allow_async:false});
+      toast("‘"+props[tcol.name]+"’ 행을 추가했어요");
+      /* show the new row from what we just sent instead of re-querying (spares the hourly query allowance) */
+      const nid = createdId(res, src.replace(/-/g,""));
+      if (nid) ctx.rows.unshift({url:"https://www.notion.so/"+nid, ...props});
+      if (startOfMain && ctx.st.mode === "cal"){ ctx.st.sel = startOfMain; const d = new Date(startOfMain+"T00:00:00"); ctx.st.month = new Date(d.getFullYear(), d.getMonth(), 1); }
+      if (nid) ctx.redrawAll(); else await ctx.refetch();
+      const t = fields[0];
+      t.el.value = ""; t.el.focus();
+    }catch(e){
+      const ambiguous = ["server_unavailable","upstream_error",undefined].includes(e && e.code);
+      msg.textContent = ambiguous ? "추가됐는지 확실하지 않아요. ‘새로고침’으로 목록을 확인한 뒤 필요하면 다시 추가해 주세요." : errInfo(e).msg;
+    }
+    submit.disabled = false; submit.textContent = "Notion에 추가";
+  });
+  ioPanel(ctx, "새 행", form);
+  setTimeout(() => fields[0].el.focus(), 0);
 }
 
 /* ---------- boot ---------- */
