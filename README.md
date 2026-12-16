@@ -26,10 +26,9 @@
 2. Claude Code에서 그 파일을 주고 아래처럼 요청합니다.
 
    > 이 파일을 아티팩트로 게시해줘. capabilities는
-   > mcp: Notion 커넥터의 아래 도구 9개, downloads: true 로 해줘.
+   > mcp: Notion 커넥터의 아래 도구 7개, downloads: true 로 해줘.
    >
-   > `notion-list-private-pages`, `notion-list-recent-pages`, `notion-list-shared-pages`,
-   > `notion-search`, `notion-fetch`, `notion-query-data-sources`,
+   > `notion-list-pages`, `notion-search`, `notion-fetch`, `notion-query-data-sources`,
    > `notion-create-pages`, `notion-update-page`, `notion-delete-pages`
 
 3. 만들어진 링크를 열고, 처음 뜨는 **"Notion 접근 허용"** 창에서 허용을 누릅니다.
@@ -41,7 +40,7 @@
 |---|---|
 | `notion-update-page` | 페이지·셀 편집 저장 |
 | `notion-delete-pages` | 휴지통으로 옮기기 |
-| `notion-list-shared-pages` | 공유 페이지 자동 목록 (검색 기반으로 대체) |
+| `notion-list-pages` | 왼쪽의 개인·최근·공유 목록 (빠지면 Notion에 연결되지 않은 것으로 보입니다) |
 | `downloads` | Excel·CSV 내보내기 |
 
 > **주의**: 이 앱은 Notion 내용을 **수정하고 휴지통으로 옮길 수 있는 권한**을 요청합니다. 처음에는 연습용 페이지나 데이터베이스에서 시험해 보세요. 삭제는 Notion 휴지통으로 이동하는 방식이라 복원할 수 있습니다.

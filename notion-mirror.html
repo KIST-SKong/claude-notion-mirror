@@ -664,7 +664,7 @@ async function loadShared(fresh){
   if (!sharedPages.length) el.replaceChildren(h("div",{class:"skel"}), h("div",{class:"skel"}));
   let r = null, lastErr = null, viaList = false;
   /* Notion has a real "Shared" list; fall back to workspace search only when that tool is unavailable */
-  try{ r = await read("notion-list-shared-pages", {limit:200}, fresh, TREAD); viaList = true; }
+  try{ r = await read("notion-list-pages", {source:"shared", limit:200}, fresh, TREAD); viaList = true; }
   catch(e){ lastErr = e; }
   if (!r){
     for (const q of ["", "*"]){
@@ -736,7 +736,7 @@ async function loadSidebar(fresh){
   const priv = $("privList"), rec = $("recentList");
   drawPins();
   try{
-    const r = await read("notion-list-private-pages", {limit:100}, fresh);
+    const r = await read("notion-list-pages", {source:"private", limit:100}, fresh);
     privPages = (r && r.results) || [];
     drawTree(priv, privPages, "개인 페이지가 없어요.");
     setStatus("ok", "Notion 연결됨");
@@ -748,7 +748,7 @@ async function loadSidebar(fresh){
     return;
   }
   try{
-    const r = await read("notion-list-recent-pages", {limit:8}, fresh);
+    const r = await read("notion-list-pages", {source:"recent", limit:8}, fresh);
     recentPages = (r && r.results) || [];
     fillList(rec, recentPages.slice(0,5), "최근 본 페이지가 없어요.");
   }catch(e){ rec.replaceChildren(errBox(e, ()=>loadSidebar(true))); }
