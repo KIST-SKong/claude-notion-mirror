@@ -31,6 +31,8 @@
    > `notion-list-pages`, `notion-search`, `notion-fetch`, `notion-query-data-sources`,
    > `notion-create-pages`, `notion-update-page`, `notion-delete-pages`
 
+   Notion 커넥터의 도구 이름은 바뀔 수 있습니다. 게시가 안 되거나 왼쪽 목록이 비어 보이면 Claude에게 "이 파일이 쓰는 Notion 도구 이름을 지금 연결된 커넥터에 맞춰서 게시해줘"라고 요청하세요.
+
 3. 만들어진 링크를 열고, 처음 뜨는 **"Notion 접근 허용"** 창에서 허용을 누릅니다.
    파일 저장 허용 창은 내보내기를 처음 누를 때 한 번 뜹니다.
 

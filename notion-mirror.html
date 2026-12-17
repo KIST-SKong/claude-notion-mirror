@@ -1502,6 +1502,9 @@ async function createPage(parentId){
 
 /* ---------- database rendering ---------- */
 const dbState = {}, dbMemo = {};
+let activeDb = null;                                   // the database table on screen, so a return to this tab can re-read it
+const MEMO_TTL = 120000, AUTO_CAP = 2000;              // rows kept in memory for 2 min; auto-loading stops at 2,000 rows
+const VREAD = {cache:{staleTime:30000, gcTime:600000}}; // view-mode reads have no hourly quota: keep them fresh
 let qdsSchema;
 /* build a view-mode query; argument names come from the tool's own schema when the viewer exposes it */
 async function viewInput(viewUrl, cursor){
@@ -1571,15 +1574,16 @@ async function renderDatabase(p, id){
   view().replaceChildren(h("h1",{class:"title"}, title), h("div",{class:"pg-meta"}, pinBtn(id, "database", title)), toolbar, filterHost, panelHost, body);
   if (!info.sources.length){ body.append(h("div",{class:"panel-msg"}, h("p",{text:"이 데이터베이스의 내용을 읽을 수 없어요."}))); return; }
   body.append(h("div",{class:"skel"}), h("div",{class:"skel"}));
-  const memo = dbMemo[id] && dbMemo[id].view === info.view ? dbMemo[id] : null;
-  let rows = memo ? memo.rows : [], hasMore = memo ? memo.hasMore : false, nextCursor = memo ? memo.next : null;
+  const memo = dbMemo[id] && dbMemo[id].view === info.view && Date.now() - dbMemo[id].at < MEMO_TTL ? dbMemo[id] : null;
+  let rows = memo ? memo.rows : [], hasMore = memo ? memo.hasMore : false, nextCursor = memo ? memo.next : null, fetchedAt = memo ? memo.at : 0;
+  let loadingAll = null, autoMark = -1;
   /* rows-mode queries count against Notion's hourly allowance; view mode does not,
      so try the database's own view first and keep rows in memory between visits */
   async function fetchRows(fresh){
     if (!fresh && memo) return;
     let r = null, viewErr = null;
     if (info.view){
-      try{ r = await read("notion-query-data-sources", await viewInput(info.view), fresh, QREAD); }
+      try{ r = await read("notion-query-data-sources", await viewInput(info.view), fresh, VREAD); }
       catch(e){ viewErr = e; }
     }
     if (!r || !Array.isArray(r.results || r.rows)){
@@ -1591,33 +1595,67 @@ async function renderDatabase(p, id){
     rows = (r && (r.results || r.rows)) || [];
     hasMore = !!(r && r.has_more);
     nextCursor = (r && r.next_cursor) || null;
-    dbMemo[id] = {rows, hasMore, next: nextCursor, view: info.view};
+    fetchedAt = Date.now(); autoMark = -1;
+    dbMemo[id] = {rows, hasMore, next: nextCursor, view: info.view, at: fetchedAt};
   }
-  /* export needs every row: page through the view (view mode has no hourly allowance), up to ~1,000 rows */
+  /* the rest of the rows, page by page (view mode has no hourly allowance), up to ~1,000 rows per call.
+     Needed by export, and by anything that looks across rows: a filter, a search or a sort on a partial list gives wrong answers. */
   async function loadAll(){
     let n = 0;
     while (hasMore && nextCursor && info.view && n < 9){
-      const r = await read("notion-query-data-sources", await viewInput(info.view, nextCursor), true, QREAD);
+      const r = await read("notion-query-data-sources", await viewInput(info.view, nextCursor), true, VREAD);
       rows.push(...((r && (r.results || r.rows)) || []));
       hasMore = !!(r && r.has_more); nextCursor = (r && r.next_cursor) || null; n++;
     }
-    dbMemo[id] = {rows, hasMore, next: nextCursor, view: info.view};
+    fetchedAt = Date.now();
+    dbMemo[id] = {rows, hasMore, next: nextCursor, view: info.view, at: fetchedAt};
     return {complete: !hasMore, count: rows.length};
   }
+  function needsAllRows(){ return !!(st.q.trim() || st.sort || activeFilterCount(ctx)); }
+  function ensureAllRows(){
+    if (!hasMore || loadingAll || rows.length >= AUTO_CAP || rows.length === autoMark || !needsAllRows()) return;
+    autoMark = rows.length;                                   // no progress last time (e.g. no view to page through): do not loop
+    loadingAll = loadAll().catch(e => toast(errInfo(e).msg)).finally(() => {
+      loadingAll = null;
+      if (current && current.id === id){ drawToolbar(); drawBody(); drawFilters(ctx); }
+    });
+    drawToolbar();
+  }
+  /* a view's filter may have been changed in Notion since this page was opened: re-read the database definition too */
+  async function refreshDefinition(){
+    try{
+      const nf = parseDb(await read("notion-fetch", {id}, true));
+      if (!nf.views.length && !Object.keys(nf.schema).length) return;
+      Object.assign(info, {views: nf.views, schema: nf.schema, titleProp: nf.titleProp, dateProp: nf.dateProp, selectProp: nf.selectProp, textProps: nf.textProps});
+      if (!info.views.some(v => v.url === info.view)){ info.view = nf.view; st.view = null; }
+    }catch(e){}                                               // an out-of-date definition beats no refresh
+  }
+  let refetching = null;
   const persist = () => store("db:"+id, {mode: st.mode, sort: st.sort, sortSet: st.sortSet, widths: st.widths, wrap: st.wrap, view: st.view, filters: st.filters, cols: st.cols});
   const ctx = {info, st, id, persist, focus: null, openAfter: false, finishActive: null,
     get rows(){ return rows; },
     panelHost, filterHost, loadAll,
     get hasMore(){ return hasMore; },
+    get loading(){ return !!loadingAll; },
+    get fetchedAt(){ return fetchedAt; },
     redraw: () => drawBody(),
     redrawAll: () => { drawToolbar(); drawBody(); },
-    refetch: async () => { forgetTitles(rows); await fetchRows(true); drawToolbar(); drawBody(); }};
+    refetch: opts => refetching ||= (async () => {
+      try{
+        if (!(opts && opts.keepTitles)) forgetTitles(rows);
+        await refreshDefinition();
+        await fetchRows(true);
+        drawToolbar(); drawBody(); drawFilters(ctx);
+      } finally { refetching = null; }
+    })()};
+  activeDb = ctx;
   function setMode(m){ st.mode = m; persist(); drawToolbar(); drawBody(); drawFilters(ctx); }
   function countLabel(){
-    if (st.mode !== "table") return rows.length+"행"+(hasMore ? " · 일부만" : "");
+    const at = fetchedAt ? " · "+pad(new Date(fetchedAt).getHours())+":"+pad(new Date(fetchedAt).getMinutes())+" 기준" : "";
+    if (st.mode !== "table") return rows.length+"행"+(hasMore ? " · 일부만" : "")+at;
     const n = shownRows(ctx).length;
     const cv = info.views.find(v => v.url === info.view);
-    return (n !== rows.length ? n+" / " : "")+rows.length+"행"+(hasMore ? " · 일부만 불러왔어요" : "")+(cv && cv.filtered ? " · 보기 필터 적용 중" : "");
+    return (n !== rows.length ? n+" / " : "")+rows.length+"행"+(loadingAll ? " · 남은 행 불러오는 중…" : hasMore ? " · 일부만 불러왔어요" : "")+(cv && cv.filtered ? " · 보기 필터 적용 중" : "")+at;
   }
   async function loadEverything(){
     body.replaceChildren(h("div",{class:"skel"}), h("div",{class:"skel"}));
@@ -1665,6 +1703,7 @@ async function renderDatabase(p, id){
       body.replaceChildren(...calendar(info, st, rows, drawBody));
       return;
     }
+    ensureAllRows();
     body.replaceChildren(renderTable(ctx));
     if (ctx.focus){
       const t = body.querySelector('td[data-r="'+ctx.focus.r+'"][data-c="'+ctx.focus.c+'"]');
@@ -1756,7 +1795,7 @@ const OPS = {
   number:[["eq","="],["gt",">"],["gte","≥"],["lt","<"],["lte","≤"],["empty","비어 있음"],["not_empty","비어 있지 않음"]],
   select:[["is","같음"],["is_not","같지 않음"],["empty","비어 있음"],["not_empty","비어 있지 않음"]],
   multi:[["contains","포함"],["not_contains","포함하지 않음"],["empty","비어 있음"],["not_empty","비어 있지 않음"]],
-  date:[["on","같은 날"],["before","이전"],["after","이후"],["on_or_before","이전(당일 포함)"],["on_or_after","이후(당일 포함)"],["empty","비어 있음"],["not_empty","비어 있지 않음"]],
+  date:[["on_or_after","이후 (해당일 포함)"],["on_or_before","이전 (해당일 포함)"],["on","같은 날"],["after","이후 (해당일 제외)"],["before","이전 (해당일 제외)"],["empty","비어 있음"],["not_empty","비어 있지 않음"]],
   checkbox:[["checked","체크됨"],["unchecked","체크 안 됨"]],
   relation:[["contains","포함"],["not_contains","포함하지 않음"],["empty","비어 있음"],["not_empty","비어 있지 않음"]]
 };
@@ -1849,7 +1888,9 @@ function drawFilters(ctx){
     h("div",{class:"io-acts"},
       h("button",{class:"btn",type:"button",onclick:()=>{ addFilter(ctx); }},"＋ 조건 추가"),
       st.filters.length ? h("button",{class:"btn ghost",type:"button",onclick:()=>{ st.filters = []; st.filterOpen = false; refresh(); drawFilters(ctx); }},"모두 지우기") : null,
-      ctx.hasMore ? h("span",{class:"meta"},"일부 행만 불러온 상태예요. 위쪽 ‘모두 불러오기’를 누르면 전체에서 걸러요.") : null)));
+      ctx.hasMore ? h("span",{class:"meta"}, ctx.loading ? "조건에 맞는 행을 찾으려고 남은 행을 불러오는 중이에요…"
+        : ctx.rows.length >= AUTO_CAP ? "행이 많아 앞의 "+ctx.rows.length+"행 안에서만 걸러요."
+        : "일부 행만 불러온 상태예요. 값을 넣으면 나머지를 자동으로 불러와서 걸러요.") : null)));
 }
 
 /* ---------- import / export (Excel · CSV) ---------- */
@@ -2531,7 +2572,13 @@ function renderTable(ctx){
 const ROW_STEP = 20;
 /* an empty table is usually a view filter set in Notion (e.g. "last 1 week"): say so and offer a view without filters */
 function emptyState(ctx, q){
-  if (q || activeFilterCount(ctx)) return h("p",{class:"meta",style:"padding:10px 4px"}, q ? "‘"+ctx.st.q+"’에 맞는 행이 없어요." : "필터에 맞는 행이 없어요.");
+  if (q || activeFilterCount(ctx)){
+    if (ctx.loading) return h("p",{class:"meta",style:"padding:10px 4px"},"조건에 맞는 행을 찾으려고 남은 행을 불러오는 중이에요…");
+    return h("div",{class:"panel-msg"},
+      h("p",null, (q ? "‘"+ctx.st.q+"’에 맞는 행이 없어요." : "필터에 맞는 행이 없어요.")+" 지금 불러온 "+ctx.rows.length+"행 안에서 찾았어요."+(ctx.hasMore ? " (행이 많아 다 불러오지는 못했어요)" : "")),
+      h("div",{class:"io-acts"}, h("button",{class:"btn",type:"button",onclick:()=>ctx.refetch().catch(e => toast(errInfo(e).msg))},"Notion에서 다시 읽기"),
+        h("span",{class:"meta"},"Notion에서 방금 바꾼 내용이라면 다시 읽어 보세요.")));
+  }
   const cur = ctx.info.views.find(v => v.url === ctx.info.view);
   if (cur && cur.filtered && !ctx.rows.length){
     const open = ctx.info.views.filter(v => !v.filtered);
@@ -2905,6 +2952,16 @@ function openRowForm(ctx, opts){
   ioPanel(ctx, "새 행", form);
   setTimeout(() => fields[0].el.focus(), 0);
 }
+
+/* coming back from Notion (or another tab): re-read the table on screen when it is older than a minute */
+function refreshOpenTable(){
+  const c = activeDb;
+  if (!c || document.hidden || !current || current.id !== c.id || c.finishActive || c.loading) return;
+  if (Date.now() - c.fetchedAt < 60000) return;
+  c.refetch({keepTitles:true}).catch(() => {});
+}
+document.addEventListener("visibilitychange", refreshOpenTable);
+window.addEventListener("focus", refreshOpenTable);
 
 /* ---------- boot ---------- */
 renderHome();
