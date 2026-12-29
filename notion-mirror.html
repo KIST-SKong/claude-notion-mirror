@@ -1525,16 +1525,21 @@ function parseDb(p){
   const text = (p && p.text) || "";
   const vm = text.match(/view:\/\/[^"'\s<>{}]+/);
   const sources = [];
-  const re = /<data-source url="\{?\{?(collection:\/\/[^"}]+)\}?\}?">/g;
+  /* the tag now carries extra attributes (database-url=…) and used to wrap the url in {{ }}: accept both */
+  const re = /<data-source\b[^>]*?\surl="\{?\{?(collection:\/\/[^"}]+)\}?\}?"/g;
   let m;
   while ((m = re.exec(text))) if (!sources.includes(m[1])) sources.push(m[1]);
+  if (!sources.length){                      // tag shape changed again: the first data source url in the text is this database's own
+    const any = text.match(/collection:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+    if (any) sources.push(any[0]);
+  }
   let schema = {};
   const sm = text.match(/<data-source-state>\s*([\s\S]*?)\s*<\/data-source-state>/);
   if (sm){ try{ schema = JSON.parse(sm[1]).schema || {}; }catch(e){} }
   const props = Object.values(schema);
   /* every saved view of the database: its filters and sorts live in Notion, we only read rows through it */
   const views = [];
-  const vre = /<view url="\{?\{?(view:\/\/[^"}]+)\}?\}?">\s*([\s\S]*?)\s*<\/view>/g;
+  const vre = /<view\s+url="\{?\{?(view:\/\/[^"}]+)\}?\}?"[^>]*>\s*([\s\S]*?)\s*<\/view>/g;
   let vmm;
   while ((vmm = vre.exec(text))){
     let meta = {};
@@ -1572,7 +1577,7 @@ async function renderDatabase(p, id){
   setCrumbs(info.crumbs, title);
   view().classList.add("wide");
   view().replaceChildren(h("h1",{class:"title"}, title), h("div",{class:"pg-meta"}, pinBtn(id, "database", title)), toolbar, filterHost, panelHost, body);
-  if (!info.sources.length){ body.append(h("div",{class:"panel-msg"}, h("p",{text:"이 데이터베이스의 내용을 읽을 수 없어요."}))); return; }
+  if (!info.sources.length){ body.append(h("div",{class:"panel-msg"}, h("p",{text:"이 데이터베이스의 내용을 읽을 수 없어요."}), h("p",{class:"meta",text:"Notion이 돌려준 데이터베이스 정보에서 데이터 원본을 찾지 못했어요. 새로고침해도 같다면 Notion의 응답 형식이 바뀐 것일 수 있어요."}))); return; }
   body.append(h("div",{class:"skel"}), h("div",{class:"skel"}));
   const memo = dbMemo[id] && dbMemo[id].view === info.view && Date.now() - dbMemo[id].at < MEMO_TTL ? dbMemo[id] : null;
   let rows = memo ? memo.rows : [], hasMore = memo ? memo.hasMore : false, nextCursor = memo ? memo.next : null, fetchedAt = memo ? memo.at : 0;
